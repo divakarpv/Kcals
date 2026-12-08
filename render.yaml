@@ -1,0 +1,45 @@
+# Reproducible single-instance Render Web Service blueprint with persistent SQLite disk.
+# NOTE: No deployment is triggered automatically until you import/apply this blueprint in Render.
+services:
+  - type: web
+    name: caloriekerala-web
+    runtime: docker
+    plan: starter
+    region: singapore
+    healthCheckPath: /api/health
+    autoDeploy: false
+    disk:
+      name: caloriekerala-data
+      mountPath: /app/server/.data
+      sizeGB: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "8787"
+      - key: REQUIRE_HTTPS
+        value: "true"
+      - key: DATABASE_PATH
+        value: /app/server/.data/caloriekerala.db
+      - key: ALLOW_PUBLIC_PHOTO_SCAN
+        value: "false"
+      - key: PHOTO_SCAN_DAILY_CAP
+        value: "10"
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: BYOK_SESSION_SECRET
+        generateValue: true
+      - key: ADMIN_REVIEW_KEY
+        generateValue: true
+      - key: SUPPORT_EMAIL
+        sync: false
+      - key: FIREBASE_PROJECT_ID
+        sync: false
+      - key: VITE_FIREBASE_API_KEY
+        sync: false
+      - key: VITE_FIREBASE_AUTH_DOMAIN
+        sync: false
+      - key: VITE_FIREBASE_PROJECT_ID
+        sync: false
+      - key: VITE_FIREBASE_APP_ID
+        sync: false

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="description" content="Kcals - Calm Kerala & Indian calorie, macro, and meal diary tracker" />
+    <meta name="theme-color" content="#E8F4E9" />
+    <title>Kcals – Calorie & Nutrition Tracker</title>
+    <script>
+      (function () {
+        try {
+          var pref = localStorage.getItem('ct_theme_pref') || 'light';
+          var effective = pref === 'dark' ? 'dark' : 'light';
+          document.documentElement.dataset.theme = effective;
+          document.documentElement.style.colorScheme = effective;
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', effective === 'light' ? '#E8F4E9' : '#131B16');
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
+</html>

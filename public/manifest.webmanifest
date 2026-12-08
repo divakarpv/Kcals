@@ -1,0 +1,16 @@
+{
+  "name": "Kcals – Calorie & Nutrition Tracker",
+  "short_name": "Kcals",
+  "description": "Calorie, macro & Kerala meal tracker with BYOK AI Coach and Android step tracking.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#E8F4E9",
+  "theme_color": "#E8F4E9",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "192x192",
+      "type": "image/svg+xml"
+    }
+  ]
+}

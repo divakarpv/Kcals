@@ -1,0 +1,48 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+.env
+.env.*
+!.env.example
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Server DB, backups, local account/diary state, and secrets
+server/.data/
+*.bak
+*firebase-adminsdk*.json
+*service-account*.json
+
+# Android signing, local paths, & build outputs (never commit keys or binaries!)
+*.keystore
+*.jks
+*.apk
+*.aab
+keystore.properties
+local.properties
+android/local.properties
+android/app/google-services.json
+android/app/release/
+android/app/build/
+android/build/
+android/.gradle/
+android/.kotlin/

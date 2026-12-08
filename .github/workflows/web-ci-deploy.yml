@@ -1,0 +1,73 @@
+name: Web CI & Manual Production Deploy
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+    inputs:
+      deploy_target:
+        description: "Optional manual deploy action (none | deploy-hook)"
+        required: true
+        default: "none"
+        type: choice
+        options:
+          - none
+          - deploy-hook
+      approval_phrase:
+        description: "Type PUBLISH to confirm deploying to production"
+        required: false
+        default: ""
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run linter
+        run: npm run lint
+
+      - name: Run automated test suite
+        run: npm test
+
+      - name: Verify database migrations and integrity
+        run: npm run db:migrate
+
+      - name: Build production web bundle
+        run: npm run build
+        env:
+          VITE_APP_VERSION: ${{ github.ref_name }}
+
+      - name: Upload production dist artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: caloriekerala-web-dist
+          path: dist/
+
+  deploy:
+    needs: verify
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy_target == 'deploy-hook' && inputs.approval_phrase == 'PUBLISH'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Trigger approved production deploy hook
+        env:
+          DEPLOY_HOOK_URL: ${{ secrets.WEB_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -z "$DEPLOY_HOOK_URL" ]; then
+            echo "::error::WEB_DEPLOY_HOOK_URL secret is not set."
+            exit 1
+          fi
+          curl -fsS -X POST "$DEPLOY_HOOK_URL"

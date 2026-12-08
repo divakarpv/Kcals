@@ -1,0 +1,14 @@
+node_modules
+dist
+android
+.git
+.github
+server/.data
+*.local
+.env
+.env.*
+!.env.example
+*.keystore
+*.jks
+*.apk
+*.aab
