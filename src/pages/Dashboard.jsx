@@ -189,9 +189,17 @@ export default function Dashboard({ selectedDate, onDateChange, onNavigate }) {
   const handleSaveEdit = (e) => {
     e.preventDefault();
     if (!editingEntry) return;
-    const cleanQty = Math.max(1, Math.round(Number(editQty) || 1));
-    const matchedPreset = editingEntry.portions?.find((p) => p.g === cleanQty);
-    const nextLabel = matchedPreset ? matchedPreset.label : (editLabel && editQty === editingEntry.quantity ? editLabel : `${cleanQty}g`);
+    const isUnitBased = editingEntry.hasGramWeight === false;
+    const cleanQty = isUnitBased
+      ? Math.max(0.25, Math.min(50, Math.round((Number(editQty) || 1) * 4) / 4))
+      : Math.max(1, Math.min(5000, Math.round(Number(editQty) || 1)));
+    const matchedPreset = editingEntry.portions?.find((p) => Number(p.g) === cleanQty);
+    const unitTag = editingEntry.unit === '100ml' ? 'ml' : 'g';
+    const nextLabel = matchedPreset
+      ? matchedPreset.label
+      : (editLabel && Number(editQty) === Number(editingEntry.quantity)
+          ? editLabel
+          : (isUnitBased ? `${cleanQty} × ${editingEntry.unit || 'serving'}` : `${cleanQty}${unitTag}`));
     updateFoodEntry(editingEntry.id, { quantity: cleanQty, portionLabel: nextLabel });
     setEntries(getEntriesForDate(ds));
     setEditingEntry(null);
@@ -573,14 +581,33 @@ export default function Dashboard({ selectedDate, onDateChange, onNavigate }) {
                 </div>
               )}
 
-              {editingEntry.hasGramWeight !== false && (
+              {editingEntry.hasGramWeight !== false ? (
                 <div className="form-group">
-                  <label htmlFor="edit-gram-input" className="form-label">Amount (g / ml)</label>
+                  <label htmlFor="edit-gram-input" className="form-label">
+                    Amount ({editingEntry.unit === '100ml' ? 'ml' : 'g / ml'})
+                  </label>
                   <input
                     id="edit-gram-input"
                     type="number"
                     min="1"
                     max="5000"
+                    className="form-input"
+                    value={editQty}
+                    onChange={(e) => { setEditQty(e.target.value); setEditLabel(''); }}
+                    autoFocus
+                  />
+                </div>
+              ) : (
+                <div className="form-group">
+                  <label htmlFor="edit-unit-input" className="form-label">
+                    Servings / Source Units ({editingEntry.unit || 'serving'})
+                  </label>
+                  <input
+                    id="edit-unit-input"
+                    type="number"
+                    min="0.25"
+                    max="50"
+                    step="0.25"
                     className="form-input"
                     value={editQty}
                     onChange={(e) => { setEditQty(e.target.value); setEditLabel(''); }}
@@ -595,7 +622,9 @@ export default function Dashboard({ selectedDate, onDateChange, onNavigate }) {
                     Updated: {editPreview.calories ?? 'Unknown'} kcal
                   </div>
                   <div style={{ color: 'var(--text-secondary)', fontSize: 12 }}>
-                    P: {editPreview.protein ?? '—'}g · C: {editPreview.carbs ?? '—'}g · F: {editPreview.fat ?? '—'}g · Fiber: {editPreview.fiber ?? '—'}g
+                    P: {editPreview.protein ?? 'Unknown'}g · C: {editPreview.carbs ?? 'Unknown'}g · F: {editPreview.fat ?? 'Unknown'}g · Fiber: {editPreview.fiber ?? 'Unknown'}g
+                    {editPreview.sugar != null ? ` · Sugar: ${editPreview.sugar}g` : ''}
+                    {editPreview.sodium != null ? ` · Sodium: ${editPreview.sodium}mg` : ''}
                   </div>
                 </div>
               )}

@@ -2,18 +2,22 @@ import { useState, useRef, useEffect, useCallback } from 'react';
 import {
   Search, Barcode, Globe, Leaf, X, Plus, Camera, CheckCircle,
   ChevronDown, ChevronUp, Minus, ArrowLeft, Star, Clock, Bookmark,
-  Edit3, Flag, Trash2, AlertCircle, Calendar, ChevronRight, Sparkles
+  Edit3, Flag, Trash2, AlertCircle, Calendar, ChevronRight, ExternalLink, Lock
 } from 'lucide-react';
+import { ALL_COUNTRIES, getCountryMeta } from '../data/countries';
+import { deduplicateFoods } from '../data/foodSearchEngine';
 import { searchIndianFoods } from '../data/indianFoods';
-import { searchOpenFoodFacts, lookupBarcode, checkAiServerStatus } from '../data/api';
+import { searchGlobalCatalogFoods, lookupBarcode, checkAiServerStatus } from '../data/api';
 import {
   addFoodEntry, getMacroBase, getScaledNutrition, getTodayStr,
   toLocalDateStr, getRecentFoods, getFavorites, toggleFavoriteFood,
-  isFavoriteFood, getSavedMeals, deleteSavedMeal
+  isFavoriteFood, getSavedMeals, deleteSavedMeal, getProfile, saveProfile,
+  getCustomFoods, deleteCustomFood, getCustomRecipes, deleteCustomRecipe
 } from '../data/storage';
 import { useToast } from '../components/Toast';
 import ReportFoodModal from '../components/ReportFoodModal';
 import FoodThumbnail from '../components/FoodThumbnail';
+import ManualAndRecipePanel from '../components/ManualAndRecipePanel';
 import AIScan from './AIScan';
 
 const MEALS = [
@@ -24,11 +28,37 @@ const MEALS = [
 ];
 const MEAL_LABELS = { breakfast: 'Breakfast', lunch: 'Lunch', dinner: 'Dinner', snacks: 'Snack' };
 const QUICK_SEARCH_CHIPS = ['Appam', 'Puttu', 'Matta rice'];
-const PORTION_UNITS = ['serving', 'piece', 'bowl', 'cup', 'g', 'ml'];
+
+const MICRO_LABELS = {
+  vitaminC_mg: ['Vitamin C', 'mg'],
+  vitaminA_ug: ['Vitamin A', 'µg'],
+  vitaminD_ug: ['Vitamin D', 'µg'],
+  folate_ug: ['Folate', 'µg'],
+  vitaminB12_ug: ['Vitamin B12', 'µg'],
+  calcium_mg: ['Calcium', 'mg'],
+  iron_mg: ['Iron', 'mg'],
+  potassium_mg: ['Potassium', 'mg'],
+  magnesium_mg: ['Magnesium', 'mg'],
+  zinc_mg: ['Zinc', 'mg'],
+};
 
 function formatUnknown(val, unit = 'g') {
   if (val === null || val === undefined) return 'Unknown';
   return `${val}${unit}`;
+}
+
+function getCompactSourceTag(food) {
+  if (!food) return '';
+  if (food.region === 'Kerala') return 'Kerala';
+  const src = String(food.source || '').toLowerCase();
+  if (src.startsWith('usda_')) return 'USDA FDC';
+  if (src === 'cnf') return 'Health Canada';
+  if (src === 'openfoodfacts') return 'Open Food Facts';
+  if (src === 'ifct') return 'IFCT 2017';
+  if (src === 'user_food' || src === 'user_recipe') return 'Private';
+  if (src === 'community_approved') return 'Verified';
+  if (food.isEstimate) return 'Recipe est.';
+  return food.region && food.region !== 'Global' ? food.region : '';
 }
 
 function getDefaultPortionDisplay(food) {
@@ -59,7 +89,7 @@ function normalizeInitialTab(initialTab) {
   return { tab: 'search', scanMode: null };
 }
 
-// ─── Nutrition Details (shown only after selecting an item) ──────────
+// ─── Full Nutrition Details (shown only on Food Detail card) ────────
 function MacroGrid({ food, qty }) {
   const scaled = getScaledNutrition(food, qty);
   const items = [
@@ -69,57 +99,107 @@ function MacroGrid({ food, qty }) {
     { label: 'Fat', val: formatUnknown(scaled.fat, 'g'), unit: '', color: 'var(--text-primary)' },
     { label: 'Fiber', val: formatUnknown(scaled.fiber, 'g'), unit: '', color: 'var(--accent-green)' },
   ];
+  const microChips = [
+    { label: 'Sugars', val: formatUnknown(scaled.sugar, 'g') },
+    { label: 'Sodium', val: formatUnknown(scaled.sodium, 'mg') },
+  ];
+  for (const mapObj of [scaled.vitamins, scaled.minerals]) {
+    if (!mapObj) continue;
+    for (const [key, val] of Object.entries(mapObj)) {
+      if (val === null || val === undefined) continue;
+      const meta = MICRO_LABELS[key] || [key, ''];
+      microChips.push({ label: meta[0], val: `${val}${meta[1]}` });
+    }
+  }
+
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(58px, 1fr))', gap: 6, margin: '10px 0 12px' }}>
-      {items.map((m) => (
-        <div
-          key={m.label}
-          style={{
-            background: 'var(--bg-surface)',
-            borderRadius: 8,
-            padding: '7px 4px',
-            textAlign: 'center',
-            border: '1px solid var(--border-subtle)',
-            minWidth: 0,
-            overflow: 'hidden',
-          }}
-        >
-          <div style={{ fontSize: 12, fontWeight: 700, color: m.color, overflowWrap: 'anywhere' }}>
-            {m.val}
-            {m.unit ? <span style={{ fontSize: 10, fontWeight: 600, marginLeft: 2 }}>{m.unit}</span> : null}
+    <div style={{ margin: '10px 0 12px' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(58px, 1fr))', gap: 6, marginBottom: 8 }}>
+        {items.map((m) => (
+          <div
+            key={m.label}
+            style={{
+              background: 'var(--bg-surface)',
+              borderRadius: 8,
+              padding: '7px 4px',
+              textAlign: 'center',
+              border: '1px solid var(--border-subtle)',
+              minWidth: 0,
+              overflow: 'hidden',
+            }}
+          >
+            <div style={{ fontSize: 12, fontWeight: 700, color: m.color, overflowWrap: 'anywhere' }}>
+              {m.val}
+              {m.unit ? <span style={{ fontSize: 10, fontWeight: 600, marginLeft: 2 }}>{m.unit}</span> : null}
+            </div>
+            <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>{m.label}</div>
           </div>
-          <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>{m.label}</div>
-        </div>
-      ))}
+        ))}
+      </div>
+
+      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+        {microChips.map((chip) => (
+          <span
+            key={chip.label}
+            style={{
+              fontSize: 11,
+              padding: '3px 8px',
+              borderRadius: 6,
+              background: 'var(--bg-surface)',
+              border: '1px solid var(--border-subtle)',
+              color: chip.val === 'Unknown' ? 'var(--text-muted)' : 'var(--text-secondary)',
+            }}
+          >
+            <strong>{chip.label}:</strong> {chip.val}
+          </span>
+        ))}
+      </div>
     </div>
   );
 }
 
-// ─── Simplified Portion Selector ─────────────────────────────────────
+// ─── Documented Portion / Original-Unit Selector ─────────────────────
 function PortionSelector({ food, qty, setQty, setSelectedLabel }) {
-  const baseDefault = food.servingSize || 100;
-  const presets = food.portions && food.portions.length > 0
-    ? food.portions
-    : [
-        { label: `1 serving (${baseDefault}g)`, g: baseDefault },
-        { label: `½ serving (${Math.max(10, Math.round(baseDefault / 2))}g)`, g: Math.max(10, Math.round(baseDefault / 2)) },
-      ];
+  const isUnitOnly = food.hasGramWeight === false;
+  const baseDefault = food.servingSize || (isUnitOnly ? 1 : 100);
+  const weightUnitTag = food.unit === '100ml' ? 'ml' : 'g';
+
+  const presets = isUnitOnly
+    ? [
+        { label: `½ × ${food.unit || 'serving'}`, g: Math.round((baseDefault * 0.5) * 100) / 100 },
+        { label: `1 × ${food.unit || 'serving'}`, g: baseDefault },
+        { label: `1.5 × ${food.unit || 'serving'}`, g: Math.round((baseDefault * 1.5) * 100) / 100 },
+        { label: `2 × ${food.unit || 'serving'}`, g: Math.round((baseDefault * 2) * 100) / 100 },
+      ]
+    : (food.portions && food.portions.length > 0
+        ? food.portions
+        : [
+            { label: `1 serving (${baseDefault}${weightUnitTag})`, g: baseDefault },
+            { label: `½ serving (${Math.max(10, Math.round(baseDefault / 2))}${weightUnitTag})`, g: Math.max(10, Math.round(baseDefault / 2)) },
+          ]);
 
   const handleQtyChange = (nextVal) => {
+    if (isUnitOnly) {
+      const clean = Math.max(0.25, Math.min(50, Math.round((Number(nextVal) || 1) * 4) / 4));
+      setQty(clean);
+      const matched = presets.find((p) => Number(p.g) === clean);
+      setSelectedLabel(matched ? matched.label : `${clean} × ${food.unit || 'serving'}`);
+      return;
+    }
     const num = Math.max(1, Math.min(3000, Math.round(Number(nextVal) || 1)));
     setQty(num);
     const matched = presets.find((p) => p.g === num);
-    setSelectedLabel(matched ? matched.label : `${num}g`);
+    setSelectedLabel(matched ? matched.label : `${num}${weightUnitTag}`);
   };
 
   return (
     <div>
       <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginBottom: 6, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 0.4 }}>
-        Portion
+        {isUnitOnly ? `Source Unit (${food.unit || 'serving'} — no verified gram weight)` : 'Portion'}
       </div>
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 10 }}>
         {presets.map((p) => {
-          const active = qty === p.g;
+          const active = Number(qty) === Number(p.g);
           return (
             <button
               type="button"
@@ -133,47 +213,46 @@ function PortionSelector({ food, qty, setQty, setSelectedLabel }) {
         })}
       </div>
 
-      {food.hasGramWeight !== false && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <label htmlFor={`gram-input-${food.id}`} style={{ fontSize: 12, color: 'var(--text-secondary)', fontWeight: 600, whiteSpace: 'nowrap' }}>
-            Custom (g/ml):
-          </label>
-          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'nowrap' }}>
-            <button
-              type="button"
-              className="btn btn-secondary btn-icon"
-              onClick={() => handleQtyChange(Math.max(5, qty - 25))}
-              aria-label="Decrease grams by 25"
-            >
-              <Minus size={14} />
-            </button>
-            <input
-              id={`gram-input-${food.id}`}
-              type="number"
-              min="1"
-              max="3000"
-              className="form-input"
-              style={{ width: 88, textAlign: 'center', fontWeight: 700 }}
-              value={qty}
-              onChange={(e) => handleQtyChange(e.target.value)}
-            />
-            <button
-              type="button"
-              className="btn btn-secondary btn-icon"
-              onClick={() => handleQtyChange(qty + 25)}
-              aria-label="Increase grams by 25"
-            >
-              <Plus size={14} />
-            </button>
-          </div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <label htmlFor={`gram-input-${food.id}`} style={{ fontSize: 12, color: 'var(--text-secondary)', fontWeight: 600, whiteSpace: 'nowrap' }}>
+          {isUnitOnly ? 'Servings / Units:' : `Custom (${weightUnitTag}):`}
+        </label>
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'nowrap' }}>
+          <button
+            type="button"
+            className="btn btn-secondary btn-icon"
+            onClick={() => handleQtyChange(isUnitOnly ? Math.max(0.25, Number(qty) - 0.5) : Math.max(5, qty - 25))}
+            aria-label={isUnitOnly ? 'Decrease servings by 0.5' : 'Decrease grams by 25'}
+          >
+            <Minus size={14} />
+          </button>
+          <input
+            id={`gram-input-${food.id}`}
+            type="number"
+            min={isUnitOnly ? '0.25' : '1'}
+            max={isUnitOnly ? '50' : '3000'}
+            step={isUnitOnly ? '0.25' : '1'}
+            className="form-input"
+            style={{ width: 88, textAlign: 'center', fontWeight: 700 }}
+            value={qty}
+            onChange={(e) => handleQtyChange(e.target.value)}
+          />
+          <button
+            type="button"
+            className="btn btn-secondary btn-icon"
+            onClick={() => handleQtyChange(isUnitOnly ? Number(qty) + 0.5 : qty + 25)}
+            aria-label={isUnitOnly ? 'Increase servings by 0.5' : 'Increase grams by 25'}
+          >
+            <Plus size={14} />
+          </button>
         </div>
-      )}
+      </div>
     </div>
   );
 }
 
 // ─── Food Result Card ────────────────────────────────────────────────
-function FoodCard({ food, meal, targetDate, onAdd, onReport, onFavoriteChange }) {
+function FoodCard({ food, meal, targetDate, onAdd, onReport, onFavoriteChange, onDeletePrivate = null }) {
   const initialQty = food.quantity || food.servingSize || 100;
   const [qty, setQty] = useState(initialQty);
   const [portionLabel, setPortionLabel] = useState(() => food.portionLabel || getDefaultPortionDisplay(food));
@@ -226,20 +305,21 @@ function FoodCard({ food, meal, targetDate, onAdd, onReport, onFavoriteChange })
         }}
       >
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div className="food-result-name">{food.name}</div>
+          <div className="food-result-name" style={{ overflowWrap: 'anywhere' }}>
+            {food.name}
+            {food.preparation ? <span style={{ fontSize: 11, fontWeight: 500, color: 'var(--text-muted)', marginLeft: 6 }}>({food.preparation})</span> : null}
+          </div>
           <div className="food-result-meta">
             {defaultServingText}
-            {food.isEstimate ? ' · Estimate' : ''}
             {food.brand ? ` · ${food.brand}` : ''}
+            {food.isEstimate ? ' · Estimate' : ''}
+            {getCompactSourceTag(food) ? ` · ${getCompactSourceTag(food)}` : ''}
           </div>
         </div>
 
         <div style={{ textAlign: 'right', flexShrink: 0 }}>
           <div className="food-result-cal">
             {defaultScaled.calories === null ? 'Unknown' : `${defaultScaled.calories} kcal`}
-          </div>
-          <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-            {food.region === 'Kerala' ? 'Kerala' : (food.sourceLabel || food.region)}
           </div>
         </div>
 
@@ -252,6 +332,18 @@ function FoodCard({ food, meal, targetDate, onAdd, onReport, onFavoriteChange })
         >
           <Star size={16} fill={fav ? 'var(--accent-saffron)' : 'none'} color={fav ? 'var(--accent-saffron)' : 'var(--text-muted)'} />
         </button>
+
+        {onDeletePrivate && (
+          <button
+            type="button"
+            className="meal-item-delete"
+            onClick={(e) => { e.stopPropagation(); onDeletePrivate(food); }}
+            aria-label={`Delete private ${food.source === 'user_recipe' ? 'recipe' : 'food'} ${food.name}`}
+            title="Delete private item"
+          >
+            <Trash2 size={15} />
+          </button>
+        )}
 
         <div style={{ color: 'var(--text-secondary)', flexShrink: 0 }} aria-hidden="true">
           {open ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
@@ -280,8 +372,25 @@ function FoodCard({ food, meal, targetDate, onAdd, onReport, onFavoriteChange })
 
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
             <span className="badge badge-kerala">{food.sourceLabel || 'Local Database'}</span>
-            {food.isEstimate && <span className="badge badge-estimate">Homemade / Recipe Estimate</span>}
+            {food.isEstimate && <span className="badge badge-estimate">Recipe / Homemade Estimate</span>}
+            {food.isPrivate && <span className="badge badge-off">Private</span>}
+            {food.sourceUrl && (
+              <a
+                href={food.sourceUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{ fontSize: 11.5, color: 'var(--accent-green)', display: 'inline-flex', alignItems: 'center', gap: 3, textDecoration: 'underline' }}
+              >
+                Source record <ExternalLink size={11} aria-hidden="true" />
+              </a>
+            )}
           </div>
+
+          {food.calculationNote && (
+            <div style={{ marginTop: 8, fontSize: 11.5, color: 'var(--text-secondary)', padding: '6px 9px', borderRadius: 6, background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)' }}>
+              <strong>Calculation basis:</strong> {food.calculationNote}
+            </div>
+          )}
 
           <MacroGrid food={food} qty={qty} />
 
@@ -476,13 +585,17 @@ export default function FoodSearch({
   const [manualReturnTab, setManualReturnTab] = useState('search');
 
   const [query, setQuery] = useState('');
+  const [preferredCountry, setPreferredCountry] = useState(() => getProfile().countryCode || 'GLOBAL');
   const [localResults, setLocalResults] = useState([]);
   const [onlineResults, setOnlineResults] = useState([]);
   const [onlineLoading, setOnlineLoading] = useState(false);
   const [onlineError, setOnlineError] = useState('');
+  const [providerWarnings, setProviderWarnings] = useState([]);
   const [recentFoods, setRecentFoods] = useState(getRecentFoods);
   const [favorites, setFavorites] = useState(getFavorites);
   const [savedMeals, setSavedMeals] = useState(getSavedMeals);
+  const [customFoods, setCustomFoods] = useState(getCustomFoods);
+  const [customRecipes, setCustomRecipes] = useState(getCustomRecipes);
   const [sessionAdded, setSessionAdded] = useState([]);
   const [reportTarget, setReportTarget] = useState(null);
   const [aiStatus, setAiStatus] = useState({ checked: false, reachable: true, photoScanConfigured: true, photoScanDisabledReason: null });
@@ -496,17 +609,7 @@ export default function FoodSearch({
   const videoRef = useRef(null);
   const readerRef = useRef(null);
 
-  // Manual Entry state
-  const [manualName, setManualName] = useState('');
-  const [manualPortionQty, setManualPortionQty] = useState('1');
-  const [manualPortionUnit, setManualPortionUnit] = useState('serving');
-  const [manualGrams, setManualGrams] = useState('');
-  const [manualCalories, setManualCalories] = useState('');
-  const [manualProtein, setManualProtein] = useState('');
-  const [manualCarbs, setManualCarbs] = useState('');
-  const [manualFat, setManualFat] = useState('');
-  const [manualFiber, setManualFiber] = useState('');
-  const [manualSubmitting, setManualSubmitting] = useState(false);
+  const [manualPrefill, setManualPrefill] = useState('');
 
   const toast = useToast();
 
@@ -525,12 +628,18 @@ export default function FoodSearch({
   useEffect(() => {
     setOnlineResults([]);
     setOnlineError('');
+    setProviderWarnings([]);
     if (!query.trim()) {
       setLocalResults([]);
       return;
     }
-    setLocalResults(searchIndianFoods(query));
-  }, [query]);
+    setLocalResults(
+      searchIndianFoods(query, {
+        preferredCountry,
+        customFoods: [...customFoods, ...customRecipes],
+      })
+    );
+  }, [query, preferredCountry, customFoods, customRecipes]);
 
   const stopScanner = useCallback(() => {
     readerRef.current?.reset();
@@ -551,7 +660,7 @@ export default function FoodSearch({
 
   const openManualEntry = (fromTab = 'search', prefillName = '') => {
     stopScanner();
-    if (prefillName) setManualName(prefillName);
+    setManualPrefill(prefillName || '');
     setManualReturnTab(fromTab);
     setTab('manual');
   };
@@ -560,6 +669,14 @@ export default function FoodSearch({
     setRecentFoods(getRecentFoods());
     setFavorites(getFavorites());
     setSavedMeals(getSavedMeals());
+    setCustomFoods(getCustomFoods());
+    setCustomRecipes(getCustomRecipes());
+  };
+
+  const handleCountryChange = (nextCode) => {
+    setPreferredCountry(nextCode);
+    const prof = getProfile();
+    saveProfile({ ...prof, countryCode: nextCode });
   };
 
   const handleAdd = (food) => {
@@ -582,12 +699,20 @@ export default function FoodSearch({
     if (!query.trim() || onlineLoading) return;
     setOnlineLoading(true);
     setOnlineError('');
+    setProviderWarnings([]);
     try {
-      const data = await searchOpenFoodFacts(query.trim());
-      setOnlineResults(data);
-      if (data.length === 0) setOnlineError('No matching packaged products found online.');
+      const res = await searchGlobalCatalogFoods(query.trim(), { country: preferredCountry, online: true });
+      const merged = deduplicateFoods(res.items || []);
+      // Filter out exact duplicates already visible in localResults
+      const localIds = new Set(localResults.map((f) => f.id));
+      const extra = merged.filter((f) => !localIds.has(f.id));
+      setOnlineResults(extra);
+      setProviderWarnings(res.providerWarnings || []);
+      if (extra.length === 0 && localResults.length === 0) {
+        setOnlineError('No matching global foods or packaged products found.');
+      }
     } catch (e) {
-      setOnlineError(e.message || 'Online search failed. You can still use local foods or Add Manually.');
+      setOnlineError(e.message || 'Global lookup failed. You can still use offline foods or Add Manually.');
     } finally {
       setOnlineLoading(false);
     }
@@ -632,64 +757,6 @@ export default function FoodSearch({
     }
   };
 
-  const handleManualSubmit = (e) => {
-    e.preventDefault();
-    if (manualSubmitting) return;
-    const cleanName = manualName.trim();
-    const cal = Number(manualCalories);
-    if (!cleanName || manualCalories === '' || Number.isNaN(cal) || cal < 0) {
-      toast('Enter a food name and valid calories.', 'error');
-      return;
-    }
-    setManualSubmitting(true);
-
-    const portionAmountText = (manualPortionQty || '1').trim();
-    const portionUnitText = manualPortionUnit || 'serving';
-    const portionDisplay = `${portionAmountText} ${portionUnitText}`.trim();
-
-    const parsedManualGrams = manualGrams !== '' && Number(manualGrams) > 0
-      ? Math.round(Number(manualGrams))
-      : ((portionUnitText === 'g' || portionUnitText === 'ml') && Number(portionAmountText) > 0
-          ? Math.round(Number(portionAmountText))
-          : null);
-
-    const hasGramWeight = Boolean(parsedManualGrams);
-    const effectiveServing = parsedManualGrams || 100;
-    const toOpt = (val) => (val === '' || val === null || Number.isNaN(Number(val)) ? null : Math.round(Number(val) * 10) / 10);
-
-    handleAdd({
-      id: `manual_${Date.now()}`,
-      name: cleanName,
-      calories: Math.round(cal),
-      protein: toOpt(manualProtein),
-      carbs: toOpt(manualCarbs),
-      fat: toOpt(manualFat),
-      fiber: toOpt(manualFiber),
-      servingSize: effectiveServing,
-      quantity: effectiveServing,
-      portionLabel: parsedManualGrams ? `${portionDisplay} (${parsedManualGrams}${portionUnitText === 'ml' ? 'ml' : 'g'})` : portionDisplay,
-      unit: portionDisplay,
-      hasGramWeight,
-      mealType: meal,
-      source: 'manual',
-      sourceLabel: 'User Entry',
-      isEstimate: true,
-      category: 'Manual Entry',
-      region: 'Custom',
-    });
-
-    setManualName('');
-    setManualPortionQty('1');
-    setManualPortionUnit('serving');
-    setManualGrams('');
-    setManualCalories('');
-    setManualProtein('');
-    setManualCarbs('');
-    setManualFat('');
-    setManualFiber('');
-    setTimeout(() => setManualSubmitting(false), 350);
-  };
-
   const sessionCalories = sessionAdded.reduce((sum, entry) => {
     const s = getScaledNutrition(entry);
     return sum + (s.calories || 0);
@@ -697,7 +764,6 @@ export default function FoodSearch({
 
   const isPreviousDay = targetDate < getTodayStr();
   const compactDateLabel = formatCompactDateChip(targetDate);
-  const manualPortionPreview = `${(manualPortionQty || '1').trim()} ${manualPortionUnit}`;
   const isAiTabActive = tab === 'ai' || (tab === 'manual' && manualReturnTab === 'ai');
 
   return (
@@ -816,8 +882,8 @@ export default function FoodSearch({
           <div className="search-bar">
             <Search size={18} color="var(--text-secondary)" aria-hidden="true" />
             <input
-              aria-label="Search Kerala, Indian, or packaged foods"
-              placeholder="Search appam, puttu, matta rice, egg curry..."
+              aria-label="Search worldwide, Kerala, native-script, or packaged foods"
+              placeholder="Search appam, kimchi, 김치, phở, tacos, packaged foods..."
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Enter' && localResults.length === 0) searchOnline(); }}
@@ -828,6 +894,25 @@ export default function FoodSearch({
                 <X size={16} color="var(--text-secondary)" />
               </button>
             )}
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+            <label htmlFor="food-country-boost" style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <Globe size={13} color="var(--accent-green)" aria-hidden="true" />
+              Region boost:
+            </label>
+            <select
+              id="food-country-boost"
+              className="form-select"
+              style={{ flex: 1, minWidth: 160, maxWidth: '100%', minHeight: 36, padding: '6px 10px', fontSize: 12.5 }}
+              value={preferredCountry}
+              onChange={(e) => handleCountryChange(e.target.value)}
+            >
+              <option value="GLOBAL">Worldwide (All Regions)</option>
+              {ALL_COUNTRIES.map((c) => (
+                <option key={c.code} value={c.code}>{c.name} ({c.code})</option>
+              ))}
+            </select>
           </div>
 
           {/* Empty Query: Up to 3 Quick-Search Chips + Recent & Favorites */}
@@ -921,11 +1006,19 @@ export default function FoodSearch({
               )}
 
               <div style={{ marginTop: 12, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
-                <span style={{ fontSize: 13, color: 'var(--text-secondary)' }}>Need a packaged product?</span>
+                <span style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+                  Want broader global &amp; packaged results ({getCountryMeta(preferredCountry).name})?
+                </span>
                 <button type="button" className="btn btn-secondary btn-sm" onClick={searchOnline} disabled={onlineLoading}>
-                  <Globe size={14} aria-hidden="true" /> {onlineLoading ? 'Searching...' : `Search "${query}" Online`}
+                  <Globe size={14} aria-hidden="true" /> {onlineLoading ? 'Searching...' : `Search Global Catalog`}
                 </button>
               </div>
+
+              {providerWarnings.length > 0 && (
+                <div role="status" style={{ marginTop: 10, padding: '8px 10px', borderRadius: 'var(--radius-sm)', background: 'var(--bg-700)', border: '1px solid var(--border-subtle)', fontSize: 12, color: 'var(--text-secondary)' }}>
+                  {providerWarnings[0]}
+                </div>
+              )}
 
               {onlineLoading && (
                 <div className="loading-wrap">
@@ -976,9 +1069,9 @@ export default function FoodSearch({
         </div>
       )}
 
-      {/* ── SAVED MEALS TAB ── */}
+      {/* ── SAVED MEALS & PRIVATE FOODS/RECIPES TAB ── */}
       {tab === 'meals' && (
-        <div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           {savedMeals.length === 0 ? (
             <div className="card">
               <div className="empty-state">
@@ -1006,6 +1099,33 @@ export default function FoodSearch({
                   onDelete={(id) => { deleteSavedMeal(id); refreshQuickLists(); toast('Saved meal deleted', 'info'); }}
                 />
               ))}
+            </div>
+          )}
+
+          {(customFoods.length > 0 || customRecipes.length > 0) && (
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 700, color: 'var(--text-secondary)', textTransform: 'uppercase', marginBottom: 8 }}>
+                <Lock size={13} color="var(--accent-green)" aria-hidden="true" /> My Private Foods &amp; Recipes
+              </div>
+              <div className="food-results" style={{ marginTop: 0 }}>
+                {[...customRecipes, ...customFoods].map((item) => (
+                  <FoodCard
+                    key={item.id}
+                    food={item}
+                    meal={meal}
+                    targetDate={targetDate}
+                    onAdd={handleAdd}
+                    onReport={setReportTarget}
+                    onFavoriteChange={refreshQuickLists}
+                    onDeletePrivate={(entry) => {
+                      if (entry.source === 'user_recipe') deleteCustomRecipe(entry.id);
+                      else deleteCustomFood(entry.id);
+                      refreshQuickLists();
+                      toast(`Removed ${entry.name}`, 'info');
+                    }}
+                  />
+                ))}
+              </div>
             </div>
           )}
         </div>
@@ -1186,129 +1306,19 @@ export default function FoodSearch({
         </div>
       )}
 
-      {/* ── MANUAL ENTRY FLOW ── */}
+      {/* ── MANUAL / RECIPE / SUGGEST FLOW ── */}
       {tab === 'manual' && (
-        <div className="card">
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 14, flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => switchMainTab(manualReturnTab)}
-            >
-              <ArrowLeft size={14} aria-hidden="true" /> Back
-            </button>
-            <span className="badge badge-estimate">Omitted macros stay Unknown</span>
-          </div>
-
-          <h2 className="card-title" style={{ marginBottom: 14 }}>Add Food Manually</h2>
-
-          <form onSubmit={handleManualSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <div className="form-group">
-              <label htmlFor="manual-name" className="form-label">Food Name *</label>
-              <input
-                id="manual-name"
-                className="form-input"
-                required
-                placeholder="e.g. Homemade Egg Curry"
-                value={manualName}
-                onChange={(e) => setManualName(e.target.value)}
-                autoFocus
-              />
-            </div>
-
-            <div className="grid-3">
-              <div className="form-group">
-                <label htmlFor="manual-portion-qty" className="form-label">Portion Amount *</label>
-                <input
-                  id="manual-portion-qty"
-                  type="number"
-                  min="0.1"
-                  step="any"
-                  required
-                  className="form-input"
-                  value={manualPortionQty}
-                  onChange={(e) => setManualPortionQty(e.target.value)}
-                />
-              </div>
-
-              <div className="form-group">
-                <label htmlFor="manual-portion-unit" className="form-label">Unit *</label>
-                <select
-                  id="manual-portion-unit"
-                  className="form-select"
-                  value={manualPortionUnit}
-                  onChange={(e) => setManualPortionUnit(e.target.value)}
-                >
-                  {PORTION_UNITS.map((u) => (
-                    <option key={u} value={u}>{u}</option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="form-group">
-                <label htmlFor="manual-cal" className="form-label">Calories for portion (kcal) *</label>
-                <input
-                  id="manual-cal"
-                  type="number"
-                  min="0"
-                  required
-                  className="form-input"
-                  placeholder="e.g. 210"
-                  value={manualCalories}
-                  onChange={(e) => setManualCalories(e.target.value)}
-                />
-              </div>
-            </div>
-
-            <div className="form-group">
-              <label htmlFor="manual-grams" className="form-label">Optional Weight / Volume (g or ml, for later gram edits)</label>
-              <input
-                id="manual-grams"
-                type="number"
-                min="1"
-                className="form-input"
-                placeholder="Leave blank if unknown"
-                value={manualGrams}
-                onChange={(e) => setManualGrams(e.target.value)}
-              />
-            </div>
-
-            <div className="grid-4">
-              <div className="form-group">
-                <label htmlFor="manual-protein" className="form-label">Protein (g)</label>
-                <input id="manual-protein" type="number" min="0" step="0.1" placeholder="Unknown" className="form-input" value={manualProtein} onChange={(e) => setManualProtein(e.target.value)} />
-              </div>
-              <div className="form-group">
-                <label htmlFor="manual-carbs" className="form-label">Carbs (g)</label>
-                <input id="manual-carbs" type="number" min="0" step="0.1" placeholder="Unknown" className="form-input" value={manualCarbs} onChange={(e) => setManualCarbs(e.target.value)} />
-              </div>
-              <div className="form-group">
-                <label htmlFor="manual-fat" className="form-label">Fat (g)</label>
-                <input id="manual-fat" type="number" min="0" step="0.1" placeholder="Unknown" className="form-input" value={manualFat} onChange={(e) => setManualFat(e.target.value)} />
-              </div>
-              <div className="form-group">
-                <label htmlFor="manual-fiber" className="form-label">Fiber (g)</label>
-                <input id="manual-fiber" type="number" min="0" step="0.1" placeholder="Unknown" className="form-input" value={manualFiber} onChange={(e) => setManualFiber(e.target.value)} />
-              </div>
-            </div>
-
-            {/* Meal & Date Preview Before Saving */}
-            <div className="log-target-preview" role="status" style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-              <FoodThumbnail food={{ name: manualName.trim() || 'Food item', foodType: 'manual' }} size={40} />
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <strong>Save preview:</strong>{' '}
-                {manualName.trim() || 'Food item'} ({manualPortionPreview}) ·{' '}
-                {manualCalories !== '' ? `${Math.round(Number(manualCalories) || 0)} kcal` : '0 kcal'} →{' '}
-                <strong>{MEAL_LABELS[meal]}</strong> on <strong>{compactDateLabel}</strong>
-              </div>
-            </div>
-
-            <button type="submit" className="btn btn-primary" disabled={manualSubmitting}>
-              <Plus size={16} aria-hidden="true" />
-              Save to {MEAL_LABELS[meal]} ({compactDateLabel}) · {manualCalories !== '' ? `${Math.round(Number(manualCalories) || 0)} kcal` : '0 kcal'}
-            </button>
-          </form>
-        </div>
+        <ManualAndRecipePanel
+          meal={meal}
+          mealLabel={MEAL_LABELS[meal]}
+          compactDateLabel={compactDateLabel}
+          preferredCountry={preferredCountry}
+          initialQuery={manualPrefill}
+          onAddFoodToDiary={handleAdd}
+          onBack={() => switchMainTab(manualReturnTab)}
+          onSavedPrivateItem={refreshQuickLists}
+          toast={toast}
+        />
       )}
 
       {reportTarget && (

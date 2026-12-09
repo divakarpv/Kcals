@@ -4,6 +4,7 @@ import path from 'node:path';
 import { handleAuthAndAccountRoutes } from './accountRoutes.mjs';
 import { handleAiRoutes } from './assistantRoutes.mjs';
 import { handleFeedbackRoutes } from './feedbackRoutes.mjs';
+import { handleFoodCatalogRoutes } from './foodCatalogRoutes.mjs';
 import { closeAllDbs, getDb } from './db.mjs';
 import { applyCorsAndSecurityHeaders, formatSafeErrorLog } from './security.mjs';
 
@@ -84,6 +85,7 @@ const server = http.createServer(async (req, res) => {
     if (await handleAuthAndAccountRoutes(req, res, ROOT_DIR)) return;
     if (await handleAiRoutes(req, res, ROOT_DIR)) return;
     if (await handleFeedbackRoutes(req, res, ROOT_DIR)) return;
+    if (await handleFoodCatalogRoutes(req, res, ROOT_DIR)) return;
     if (tryServeStaticSpa(req, res)) return;
   } catch (e) {
     console.error('[server-error]', JSON.stringify(formatSafeErrorLog(e, req)));

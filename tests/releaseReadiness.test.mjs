@@ -140,7 +140,7 @@ test('SQLite migrates legacy accounts.json, handles backup/restore, resolves off
   // Boot DB -> auto-migrates accounts.json cleanly
   getDb(tempRoot);
   const migrations = getAppliedMigrations(tempRoot);
-  assert.equal(migrations.length, 3);
+  assert.equal(migrations.length, 4);
   const migratedLegacy = getOrCreateAccount({ uid: 'legacy_uid_1', provider: 'google' }, tempRoot);
   assert.equal(migratedLegacy.data.foodLog.length, 1);
   assert.equal(migratedLegacy.data.foodLog[0].name, 'Puttu');

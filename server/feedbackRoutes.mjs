@@ -22,7 +22,7 @@ function sendJson(res, status, data) {
   res.end(JSON.stringify(data));
 }
 
-function isAdminAuthorized(req, verifiedUser, rootDir) {
+export function isAdminAuthorized(req, verifiedUser, rootDir) {
   const adminKey = readEnvValue('ADMIN_REVIEW_KEY', rootDir);
   const providedKey = String(req.headers?.['x-admin-key'] || '').trim();
   if (adminKey && providedKey) {

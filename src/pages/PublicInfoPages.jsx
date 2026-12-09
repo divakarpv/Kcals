@@ -99,7 +99,7 @@ export function TermsPage({ onBack, supportEmail = 'support@caloriekerala.app' }
         <section>
           <h2 style={{ fontSize: 16, fontWeight: 700, marginBottom: 4 }}>2. Nutrition &amp; Adaptive Estimates</h2>
           <p style={{ color: 'var(--text-secondary)' }}>
-            Food values combine Indian Food Composition Tables (IFCT 2017 / NIN Hyderabad), user entries, packaged product data, and documented homemade recipe estimates. Actual calories and macros vary by recipe, oil, and preparation.
+            Food values combine Indian Food Composition Tables (IFCT 2017 / NIN Hyderabad), USDA FoodData Central (CC0 1.0 Public Domain), Canadian Nutrient File (Health Canada, Open Government Licence – Canada), Open Food Facts (ODbL), user entries, and documented homemade recipe estimates. Actual calories and macros vary by recipe, oil, and preparation.
           </p>
         </section>
 

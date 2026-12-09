@@ -2,13 +2,14 @@ import { useState, useEffect, useRef } from 'react';
 import {
   Save, Server, Download, Trash2, Database, Flag, BookOpen, Target,
   SunMoon, UserCheck, Link2, LogIn, LogOut, Activity, History, ShieldAlert,
-  UploadCloud, Sparkles, MessageSquare, Shield, RefreshCw, Inbox, FileText, Mail
+  UploadCloud, Sparkles, MessageSquare, Shield, RefreshCw, Inbox, FileText, Mail, Globe
 } from 'lucide-react';
 import {
   getAiProxyUrl, saveAiProxyUrl, exportAllData, exportDiaryCSV,
   clearDiaryData, clearAllAppData, getFoodReports, getGoals,
-  getGoalHistory, getGuestLocalImportPreview
+  getGoalHistory, getGuestLocalImportPreview, getProfile, saveProfile
 } from '../data/storage';
+import { ALL_COUNTRIES, getCountryMeta } from '../data/countries';
 import {
   checkAiServerStatus,
   fetchAdminFeedback,
@@ -53,6 +54,7 @@ export default function SettingsPage({ focusGoalWizard = false, onOpenGuide, onG
   const [reports, setReports] = useState(getFoodReports);
   const [goals, setGoals] = useState(getGoals);
   const [goalHistory, setGoalHistory] = useState(getGoalHistory);
+  const [countryPref, setCountryPref] = useState(() => getProfile().countryCode || 'GLOBAL');
   const [themePref, setThemePref] = useState(getThemePreference);
   const [showCheckIn, setShowCheckIn] = useState(false);
   const [showFeedbackModal, setShowFeedbackModal] = useState(false);
@@ -335,6 +337,37 @@ export default function SettingsPage({ focusGoalWizard = false, onOpenGuide, onG
               </button>
             );
           })}
+        </div>
+      </div>
+
+      {/* Region & Global Catalog Preference */}
+      <div className="card settings-section">
+        <div className="settings-title"><Globe size={16} aria-hidden="true" /> Region &amp; Food Sources</div>
+        <p style={{ fontSize: 13, color: 'var(--text-secondary)', marginBottom: 12 }}>
+          Search works worldwide by default. Pick a country or territory below to boost local staples and regional brands while keeping global results accessible.
+        </p>
+        <div className="form-group">
+          <label htmlFor="settings-country-select" className="form-label">Preferred Country / Territory Boost</label>
+          <select
+            id="settings-country-select"
+            className="form-select"
+            value={countryPref}
+            onChange={(e) => {
+              const code = e.target.value;
+              setCountryPref(code);
+              const prof = getProfile();
+              saveProfile({ ...prof, countryCode: code });
+              toast(`Search boost set to ${getCountryMeta(code).name}`, 'success');
+            }}
+          >
+            <option value="GLOBAL">Worldwide (No regional boost — default)</option>
+            {ALL_COUNTRIES.map((c) => (
+              <option key={c.code} value={c.code}>{c.name} ({c.code})</option>
+            ))}
+          </select>
+        </div>
+        <div style={{ marginTop: 12, fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.5 }}>
+          Sources: IFCT 2017 / NIN Hyderabad, USDA FoodData Central (CC0 1.0), Canadian Nutrient File (Health Canada, OGL-Canada), Open Food Facts (ODbL), and documented homemade recipe estimates.
         </div>
       </div>
 

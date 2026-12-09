@@ -3,6 +3,7 @@ import { defineConfig } from 'vite';
 import { handleAuthAndAccountRoutes } from './server/accountRoutes.mjs';
 import { handleAiRoutes } from './server/assistantRoutes.mjs';
 import { handleFeedbackRoutes } from './server/feedbackRoutes.mjs';
+import { handleFoodCatalogRoutes } from './server/foodCatalogRoutes.mjs';
 
 function attachAiMiddleware(middlewares, rootDir) {
   middlewares.use(async (req, res, next) => {
@@ -13,6 +14,8 @@ function attachAiMiddleware(middlewares, rootDir) {
       if (handledAi) return;
       const handledFeedback = await handleFeedbackRoutes(req, res, rootDir);
       if (handledFeedback) return;
+      const handledCatalog = await handleFoodCatalogRoutes(req, res, rootDir);
+      if (handledCatalog) return;
     } catch (e) {
       res.statusCode = e.status || 500;
       res.setHeader('Content-Type', 'application/json');

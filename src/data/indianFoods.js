@@ -1,14 +1,18 @@
 /**
- * Indian & Kerala Cuisine Nutritional Database
+ * Indian, Kerala & Curated Offline Nutrition Catalog
  *
  * All macros are per 100 g of cooked/prepared food (edible portion) unless
  * the item is naturally eaten by the piece (e.g. Appam, Idli).
  *
  * Sources: IFCT 2017, NIN Hyderabad, Kerala Govt. nutrition tables,
- *          published peer-reviewed studies on South-Indian foods.
+ *          USDA FoodData Central (CC0), Canadian Nutrient File (OGL-Canada),
+ *          and documented recipe estimates.
  *
  * Columns: calories (kcal), protein (g), carbs (g), fat (g), fiber (g)
  */
+
+import { GLOBAL_OFFLINE_STAPLES } from './globalOfflineStaples.js';
+import { deduplicateFoods, rankAndFilterFoods, scoreFoodMatch as engineScoreFoodMatch } from './foodSearchEngine.js';
 
 const rawIndianFoodsDB = [
 
@@ -802,75 +806,37 @@ export const indianFoodsDB = rawIndianFoodsDB.map((item) => {
   const defaultEstimate = ESTIMATE_CATEGORIES.has(item.category);
   const isEstimate = item.isEstimate ?? defaultEstimate;
   const sourceLabel = item.sourceLabel ?? (isEstimate ? 'IFCT / Homemade Estimate' : 'IFCT 2017 / NIN Hyderabad');
+  const source = item.source ?? (isEstimate ? 'recipe_estimate' : 'ifct');
   return {
     ...item,
+    countries: item.countries || ['IN'],
     aliases: buildAutoAliases(item),
+    source,
     sourceLabel,
     isEstimate,
+    hasGramWeight: item.hasGramWeight ?? true,
   };
 });
 
-export const categories = [...new Set(indianFoodsDB.map((f) => f.category))];
-export const regions = [...new Set(indianFoodsDB.map((f) => f.region))];
+export const offlineGlobalFoodsDB = deduplicateFoods([
+  ...indianFoodsDB,
+  ...GLOBAL_OFFLINE_STAPLES,
+]);
 
-function normalizeText(str) {
-  return String(str || '')
-    .toLowerCase()
-    .replace(/biryani/g, 'biriyani')
-    .replace(/aviyal/g, 'avial')
-    .replace(/sambhar/g, 'sambar')
-    .replace(/porotta/g, 'parotta')
-    .replace(/[^\p{L}\p{M}\p{N}\s]/gu, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+export const categories = [...new Set(offlineGlobalFoodsDB.map((f) => f.category))];
+export const regions = [...new Set(offlineGlobalFoodsDB.map((f) => f.region))];
+
+export function scoreFoodMatch(food, rawQuery, options = {}) {
+  return engineScoreFoodMatch(food, rawQuery, options);
 }
 
-function escapeRegex(s) {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-export function scoreFoodMatch(food, rawQuery) {
-  const q = normalizeText(rawQuery);
-  if (!q) return 0;
-
-  const fullName = normalizeText(food.name);
-  const baseName = normalizeText(food.name.replace(/\s*\([^)]*\)/g, ''));
-  const aliases = (food.aliases || []).map(normalizeText).filter(Boolean);
-  const candidates = [baseName, fullName, ...aliases];
-
-  // Tier 1: Exact name or exact alias match
-  if (candidates.some((c) => c === q)) return 100;
-
-  // Tier 2: Starts with query on name or alias
-  if (candidates.some((c) => c.startsWith(q))) return 80;
-
-  // Tier 3: Space/edge-bounded phrase match (supports both English & Malayalam)
-  const phraseRe = new RegExp(`(?:^|\\s)${escapeRegex(q)}(?:$|\\s)`);
-  if (candidates.some((c) => phraseRe.test(c))) return 65;
-
-  // Tier 4: All tokens match across name + aliases
-  const tokens = q.split(' ').filter(Boolean);
-  const combined = `${fullName} ${aliases.join(' ')}`;
-  if (tokens.length > 1 && tokens.every((t) => combined.includes(t))) return 50;
-
-  // Tier 5: Substring match in name/aliases
-  if (candidates.some((c) => c.includes(q))) return 35;
-
-  // Tier 6: Category or region match
-  if (normalizeText(food.category).includes(q) || normalizeText(food.region).includes(q)) return 15;
-
-  return 0;
-}
-
-export function searchIndianFoods(query) {
+export function searchIndianFoods(query, options = {}) {
   if (!query || query.trim().length < 1) return [];
-  return indianFoodsDB
-    .map((food) => ({ food, score: scoreFoodMatch(food, query) }))
-    .filter((entry) => entry.score > 0)
-    .sort((a, b) => {
-      if (b.score !== a.score) return b.score - a.score;
-      return a.food.name.length - b.food.name.length;
-    })
-    .map((entry) => entry.food)
-    .slice(0, 30);
+  const baseCatalog = options.includeGlobalOffline === false ? indianFoodsDB : offlineGlobalFoodsDB;
+  const customFoods = Array.isArray(options.customFoods) ? options.customFoods : [];
+  const pool = customFoods.length ? [...customFoods, ...baseCatalog] : baseCatalog;
+  return rankAndFilterFoods(pool, query, {
+    preferredCountry: options.preferredCountry || 'GLOBAL',
+    limit: options.limit || 30,
+  });
 }

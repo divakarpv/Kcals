@@ -11,6 +11,8 @@ const KEYS = {
   STEPS: 'ct_steps_log',
   FAVORITES: 'ct_favorites',
   SAVED_MEALS: 'ct_saved_meals',
+  CUSTOM_FOODS: 'ct_custom_foods',
+  CUSTOM_RECIPES: 'ct_custom_recipes',
   REPORTS: 'ct_food_reports',
   AI_PROXY_URL: 'ct_ai_proxy_url',
   ONBOARDING: 'ct_onboarding_seen',
@@ -27,6 +29,8 @@ const KEY_TO_ACCOUNT_FIELD = {
   [KEYS.STEPS]: 'stepsLog',
   [KEYS.FAVORITES]: 'favorites',
   [KEYS.SAVED_MEALS]: 'savedMeals',
+  [KEYS.CUSTOM_FOODS]: 'customFoods',
+  [KEYS.CUSTOM_RECIPES]: 'customRecipes',
   [KEYS.REPORTS]: 'foodReports',
 };
 
@@ -263,6 +267,7 @@ export function getProfile() {
     height: 170,
     gender: 'male',
     activityLevel: 'moderate',
+    countryCode: 'GLOBAL',
   };
   const saved = safeRead(KEYS.PROFILE, null);
   return saved ? { ...defaults, ...saved } : defaults;
@@ -325,11 +330,38 @@ function makeEntryId() {
   return `${Date.now()}_${lastEntryCounter}_${Math.random().toString(36).slice(2, 6)}`;
 }
 
+function buildNutritionSnapshot(entry) {
+  return {
+    calories: entry.calories ?? null,
+    protein: entry.protein ?? null,
+    carbs: entry.carbs ?? null,
+    fat: entry.fat ?? null,
+    fiber: entry.fiber ?? null,
+    sugar: entry.sugar ?? null,
+    sodium: entry.sodium ?? null,
+    vitamins: entry.vitamins ? JSON.parse(JSON.stringify(entry.vitamins)) : null,
+    minerals: entry.minerals ? JSON.parse(JSON.stringify(entry.minerals)) : null,
+    unit: entry.unit || '100g',
+    servingSize: entry.servingSize ?? 100,
+    hasGramWeight: entry.hasGramWeight !== false,
+    portionLabel: entry.portionLabel || null,
+    source: entry.source || 'local',
+    sourceLabel: entry.sourceLabel || null,
+    sourceId: entry.sourceId || null,
+    sourceUrl: entry.sourceUrl || null,
+    isEstimate: Boolean(entry.isEstimate),
+    calculationNote: entry.calculationNote || null,
+  };
+}
+
 export function addFoodEntry(entry, targetDate = null) {
   const log = [...getFoodLog()];
   const date = targetDate || entry.date || getTodayStr();
+  const snapshot = entry.nutritionSnapshot || buildNutritionSnapshot(entry);
   const created = {
     ...entry,
+    ...snapshot,
+    nutritionSnapshot: snapshot,
     foodId: entry.foodId || entry.id || null,
     id: makeEntryId(),
     date,
@@ -456,6 +488,141 @@ export function deleteSavedMeal(id) {
   return next;
 }
 
+// ─── Private Custom Foods & Recipes (Offline & Account-Scoped) ─────
+export function getCustomFoods() {
+  return safeRead(KEYS.CUSTOM_FOODS, []);
+}
+
+export function saveCustomFood(food) {
+  const list = [...getCustomFoods()];
+  const clean = {
+    ...food,
+    id: food.id || `user_food_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+    isPrivate: true,
+    source: food.source || 'user_food',
+    sourceLabel: food.sourceLabel || 'My Private Food',
+    createdAt: food.createdAt || new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  const next = [clean, ...list.filter((f) => f.id !== clean.id)];
+  safeWrite(KEYS.CUSTOM_FOODS, next);
+  return clean;
+}
+
+export function deleteCustomFood(id) {
+  recordAccountDeletionTombstone('customFoods', id);
+  const next = getCustomFoods().filter((f) => f.id !== id);
+  safeWrite(KEYS.CUSTOM_FOODS, next);
+  return next;
+}
+
+export function getCustomRecipes() {
+  return safeRead(KEYS.CUSTOM_RECIPES, []);
+}
+
+export function computeRecipeNutrition(ingredients = [], servings = 1, cookedYieldG = null) {
+  const cleanServings = Math.max(1, Number(servings) || 1);
+  let totalCalories = 0;
+  let totalProtein = 0;
+  let totalCarbs = 0;
+  let totalFat = 0;
+  let totalFiber = 0;
+  let totalSugar = 0;
+  let totalSodium = 0;
+
+  let anyCalories = false;
+  let anyProtein = false;
+  let anyCarbs = false;
+  let anyFat = false;
+  let anyFiber = false;
+  let anySugar = false;
+  let anySodium = false;
+  let hasPartialMissing = false;
+
+  const traceParts = [];
+  for (const ing of ingredients) {
+    const qty = Number(ing.quantity ?? ing.servingSize ?? 100);
+    const scaled = getScaledNutrition(ing, qty);
+    if (scaled.calories !== null) { totalCalories += scaled.calories; anyCalories = true; } else hasPartialMissing = true;
+    if (scaled.protein !== null) { totalProtein += scaled.protein; anyProtein = true; } else hasPartialMissing = true;
+    if (scaled.carbs !== null) { totalCarbs += scaled.carbs; anyCarbs = true; } else hasPartialMissing = true;
+    if (scaled.fat !== null) { totalFat += scaled.fat; anyFat = true; } else hasPartialMissing = true;
+    if (scaled.fiber !== null) { totalFiber += scaled.fiber; anyFiber = true; } else hasPartialMissing = true;
+    if (scaled.sugar !== null) { totalSugar += scaled.sugar; anySugar = true; }
+    if (scaled.sodium !== null) { totalSodium += scaled.sodium; anySodium = true; }
+    traceParts.push(`${ing.name} (${ing.portionLabel || `${qty}g`})`);
+  }
+
+  const r1 = (v) => Math.round(v * 10) / 10;
+  const yieldNum = cookedYieldG && Number(cookedYieldG) > 0 ? Math.round(Number(cookedYieldG)) : null;
+  const perServingGrams = yieldNum ? Math.max(1, Math.round(yieldNum / cleanServings)) : null;
+
+  return {
+    calories: anyCalories ? Math.round(totalCalories / cleanServings) : null,
+    protein: anyProtein ? r1(totalProtein / cleanServings) : null,
+    carbs: anyCarbs ? r1(totalCarbs / cleanServings) : null,
+    fat: anyFat ? r1(totalFat / cleanServings) : null,
+    fiber: anyFiber ? r1(totalFiber / cleanServings) : null,
+    sugar: anySugar ? r1(totalSugar / cleanServings) : null,
+    sodium: anySodium ? Math.round(totalSodium / cleanServings) : null,
+    unit: perServingGrams ? `1 serving (${perServingGrams}g)` : '1 serving',
+    servingSize: perServingGrams || 1,
+    hasGramWeight: Boolean(perServingGrams),
+    servingsCount: cleanServings,
+    cookedYieldG: yieldNum,
+    hasPartialMissing,
+    calculationNote: `Per serving (${cleanServings} total${yieldNum ? `, cooked yield ${yieldNum}g` : ''}): ${traceParts.join(' + ')}`,
+  };
+}
+
+export function saveCustomRecipe(recipe) {
+  const list = [...getCustomRecipes()];
+  const calc = computeRecipeNutrition(recipe.ingredients || [], recipe.servings || 1, recipe.cookedYieldG);
+  const clean = {
+    id: recipe.id || `user_recipe_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+    name: (recipe.name || '').trim() || 'Homemade Recipe',
+    category: 'Custom Recipe',
+    region: recipe.region || 'Custom',
+    countries: recipe.countries || ['GLOBAL'],
+    ingredients: recipe.ingredients || [],
+    servings: calc.servingsCount,
+    cookedYieldG: calc.cookedYieldG,
+    calories: calc.calories,
+    protein: calc.protein,
+    carbs: calc.carbs,
+    fat: calc.fat,
+    fiber: calc.fiber,
+    sugar: calc.sugar,
+    sodium: calc.sodium,
+    vitamins: null,
+    minerals: null,
+    unit: calc.unit,
+    servingSize: calc.servingSize,
+    quantity: calc.servingSize,
+    hasGramWeight: calc.hasGramWeight,
+    portions: calc.hasGramWeight
+      ? [{ label: `1 serving (${calc.servingSize}g)`, g: calc.servingSize, documented: true }]
+      : [{ label: '1 serving', g: 1, documented: false }],
+    isPrivate: true,
+    isEstimate: true,
+    source: 'user_recipe',
+    sourceLabel: 'My Private Recipe',
+    calculationNote: calc.calculationNote,
+    createdAt: recipe.createdAt || new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  const next = [clean, ...list.filter((r) => r.id !== clean.id)];
+  safeWrite(KEYS.CUSTOM_RECIPES, next);
+  return clean;
+}
+
+export function deleteCustomRecipe(id) {
+  recordAccountDeletionTombstone('customRecipes', id);
+  const next = getCustomRecipes().filter((r) => r.id !== id);
+  safeWrite(KEYS.CUSTOM_RECIPES, next);
+  return next;
+}
+
 // ─── Food Reports ────────────────────────────────────────────────────
 export function getFoodReports() {
   return safeRead(KEYS.REPORTS, []);
@@ -522,11 +689,12 @@ export function removeMealPlanItem(weekKey, dayKey, mealType, itemId) {
   return plan;
 }
 
-// ─── Nutrition Math (Preserves null/unknown values) ──────────────────
+// ─── Nutrition Math (Preserves null/unknown values & historical snapshots) ─
 export function getMacroBase(entry) {
   if (!entry) return 100;
-  if (entry.unit === '100g' || entry.unit === '100ml') return 100;
-  return entry.servingSize || 100;
+  const basis = entry.nutritionSnapshot || entry;
+  if (basis.unit === '100g' || basis.unit === '100ml') return 100;
+  return basis.servingSize || 100;
 }
 
 export function scaleNutrient(value, factor) {
@@ -534,45 +702,69 @@ export function scaleNutrient(value, factor) {
   return Number(value) * factor;
 }
 
+function scaleMicroMap(mapObj, factor, decimals = 1) {
+  if (!mapObj || typeof mapObj !== 'object') return null;
+  const out = {};
+  const mult = 10 ** decimals;
+  for (const [k, v] of Object.entries(mapObj)) {
+    const s = scaleNutrient(v, factor);
+    if (s !== null) {
+      out[k] = decimals === 0 ? Math.round(s) : Math.round(s * mult) / mult;
+    }
+  }
+  return Object.keys(out).length ? out : null;
+}
+
 export function getScaledNutrition(entry, quantityOverride = null) {
-  const qty = quantityOverride ?? entry?.quantity ?? entry?.servingSize ?? 100;
+  const basis = entry?.nutritionSnapshot || entry;
+  const qty = quantityOverride ?? entry?.quantity ?? basis?.servingSize ?? 100;
   const factor = qty / getMacroBase(entry);
-  const cal = scaleNutrient(entry?.calories, factor);
-  const p = scaleNutrient(entry?.protein, factor);
-  const c = scaleNutrient(entry?.carbs, factor);
-  const f = scaleNutrient(entry?.fat, factor);
-  const fib = scaleNutrient(entry?.fiber, factor);
+  const cal = scaleNutrient(basis?.calories, factor);
+  const p = scaleNutrient(basis?.protein, factor);
+  const c = scaleNutrient(basis?.carbs, factor);
+  const f = scaleNutrient(basis?.fat, factor);
+  const fib = scaleNutrient(basis?.fiber, factor);
+  const sug = scaleNutrient(basis?.sugar, factor);
+  const sod = scaleNutrient(basis?.sodium, factor);
   return {
     calories: cal === null ? null : Math.round(cal),
     protein: p === null ? null : Math.round(p * 10) / 10,
     carbs: c === null ? null : Math.round(c * 10) / 10,
     fat: f === null ? null : Math.round(f * 10) / 10,
     fiber: fib === null ? null : Math.round(fib * 10) / 10,
+    sugar: sug === null ? null : Math.round(sug * 10) / 10,
+    sodium: sod === null ? null : Math.round(sod),
+    vitamins: scaleMicroMap(basis?.vitamins, factor, 1),
+    minerals: scaleMicroMap(basis?.minerals, factor, 1),
   };
 }
 
 export function sumNutrition(entries) {
   return entries.reduce(
     (acc, e) => {
-      const factor = (e.quantity ?? e.servingSize ?? 100) / getMacroBase(e);
-      if (e.calories !== null && e.calories !== undefined) acc.calories += Number(e.calories) * factor;
+      const basis = e?.nutritionSnapshot || e;
+      const factor = (e.quantity ?? basis?.servingSize ?? 100) / getMacroBase(e);
+      if (basis.calories !== null && basis.calories !== undefined) acc.calories += Number(basis.calories) * factor;
       else acc.hasUnknownCalories = true;
 
-      if (e.protein !== null && e.protein !== undefined) acc.protein += Number(e.protein) * factor;
+      if (basis.protein !== null && basis.protein !== undefined) acc.protein += Number(basis.protein) * factor;
       else acc.hasUnknownMacros = true;
 
-      if (e.carbs !== null && e.carbs !== undefined) acc.carbs += Number(e.carbs) * factor;
+      if (basis.carbs !== null && basis.carbs !== undefined) acc.carbs += Number(basis.carbs) * factor;
       else acc.hasUnknownMacros = true;
 
-      if (e.fat !== null && e.fat !== undefined) acc.fat += Number(e.fat) * factor;
+      if (basis.fat !== null && basis.fat !== undefined) acc.fat += Number(basis.fat) * factor;
       else acc.hasUnknownMacros = true;
 
-      if (e.fiber !== null && e.fiber !== undefined) acc.fiber += Number(e.fiber) * factor;
+      if (basis.fiber !== null && basis.fiber !== undefined) acc.fiber += Number(basis.fiber) * factor;
       else acc.hasUnknownMacros = true;
+
+      if (basis.sugar !== null && basis.sugar !== undefined) acc.sugar += Number(basis.sugar) * factor;
+      if (basis.sodium !== null && basis.sodium !== undefined) acc.sodium += Number(basis.sodium) * factor;
 
       return acc;
     },
-    { calories: 0, protein: 0, carbs: 0, fat: 0, fiber: 0, hasUnknownCalories: false, hasUnknownMacros: false }
+    { calories: 0, protein: 0, carbs: 0, fat: 0, fiber: 0, sugar: 0, sodium: 0, hasUnknownCalories: false, hasUnknownMacros: false }
   );
 }
 
@@ -628,12 +820,16 @@ export function getGuestLocalImportPayload() {
   const goals = readLocalRaw(KEYS.GOALS, null);
   const goalHistory = readLocalRaw(KEYS.GOAL_HISTORY, []);
   const profile = readLocalRaw(KEYS.PROFILE, null);
+  const customFoods = readLocalRaw(KEYS.CUSTOM_FOODS, []);
+  const customRecipes = readLocalRaw(KEYS.CUSTOM_RECIPES, []);
   return {
     foodLog,
     completeDaysMap,
     weightLog,
     savedMeals,
     favorites,
+    customFoods,
+    customRecipes,
     mealPlan,
     stepsLog,
     goals,
@@ -682,6 +878,8 @@ export function exportAllData() {
       completeDaysMap: getCompleteDaysMap(),
       savedMeals: getSavedMeals(),
       favorites: getFavorites(),
+      customFoods: getCustomFoods(),
+      customRecipes: getCustomRecipes(),
       weightLog: getWeightLog(),
       mealPlan: getMealPlan(),
       stepsLog: getStepsLog(),
@@ -736,6 +934,8 @@ export function clearAllAppData() {
       mealPlan: {},
       savedMeals: [],
       favorites: [],
+      customFoods: [],
+      customRecipes: [],
       stepsLog: {},
       goals: getGoals(),
       goalHistory: [],

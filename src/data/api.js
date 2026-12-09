@@ -21,42 +21,84 @@ export function resolveApiUrl(pathname) {
   return base ? `${base}${cleanPath}` : cleanPath;
 }
 
-// ─── Open Food Facts ───────────────────────────────────────────────
-export async function searchOpenFoodFacts(query) {
-  const url = `https://world.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(query)}&search_simple=1&action=process&json=1&page_size=12&fields=code,_id,product_name,nutriments,serving_size,brands,image_thumb_url`;
-  const res = await fetch(url);
-  if (!res.ok) {
-    throw new Error(`Open Food Facts search failed (${res.status})`);
+// ─── Global Multi-Source Catalog Search & Barcode Lookup ───────────
+export async function searchGlobalCatalogFoods(query, { country = 'GLOBAL', online = true, limit = 30 } = {}) {
+  const params = new URLSearchParams({
+    q: query,
+    country: country || 'GLOBAL',
+    online: online ? '1' : '0',
+    limit: String(limit),
+  });
+  const endpoint = `${resolveApiUrl('/api/foods/search')}?${params.toString()}`;
+  try {
+    const res = await fetch(endpoint, { signal: AbortSignal.timeout(7000) });
+    if (!res.ok) {
+      throw new Error(`Catalog search returned HTTP ${res.status}`);
+    }
+    const data = await res.json();
+    return {
+      items: Array.isArray(data.items) ? data.items : [],
+      providerWarnings: Array.isArray(data.providerWarnings) ? data.providerWarnings : [],
+      degraded: Boolean(data.degraded),
+      cached: Boolean(data.cached),
+      offlineFallback: false,
+    };
+  } catch {
+    return {
+      items: [],
+      providerWarnings: ['Global server catalog is unreachable right now — showing offline foods and your private saved items.'],
+      degraded: true,
+      cached: false,
+      offlineFallback: true,
+    };
   }
-  const data = await res.json();
-  return (data.products || [])
-    .filter((p) => p.product_name && p.nutriments?.['energy-kcal_100g'] !== undefined)
-    .map((p, idx) => {
-      const n = p.nutriments || {};
-      return {
-        id: `off_${p.code || p._id || idx}`,
-        name: p.product_name,
-        brand: p.brands || '',
-        calories: numOrNull(n['energy-kcal_100g'], true),
-        protein: numOrNull(n['proteins_100g']),
-        carbs: numOrNull(n['carbohydrates_100g']),
-        fat: numOrNull(n['fat_100g']),
-        fiber: numOrNull(n['fiber_100g']),
-        servingSize: 100,
-        unit: '100g',
-        image: p.image_thumb_url || '',
-        source: 'openfoodfacts',
-        sourceLabel: 'Open Food Facts',
-        isEstimate: false,
-        category: 'Packaged Food',
-        region: 'Global',
-      };
-    });
+}
+
+export async function searchOpenFoodFacts(query, country = 'GLOBAL') {
+  const res = await searchGlobalCatalogFoods(query, { country, online: true });
+  return res.items;
+}
+
+export async function suggestCatalogFood(payload, authToken = null) {
+  const endpoint = resolveApiUrl('/api/foods/suggest');
+  const headers = { 'Content-Type': 'application/json' };
+  if (authToken) headers.Authorization = `Bearer ${authToken}`;
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error || `Could not submit food suggestion (${res.status}).`);
+  }
+  return data;
+}
+
+export async function fetchCatalogCoverageStats() {
+  const res = await fetch(resolveApiUrl('/api/foods/catalog-stats'));
+  if (!res.ok) throw new Error(`Catalog stats unavailable (${res.status})`);
+  return res.json();
 }
 
 // ─── Barcode Lookup ────────────────────────────────────────────────
 export async function lookupBarcode(barcode) {
-  const res = await fetch(`https://world.openfoodfacts.org/api/v0/product/${encodeURIComponent(barcode)}.json`);
+  try {
+    const serverRes = await fetch(resolveApiUrl(`/api/foods/barcode/${encodeURIComponent(barcode)}`), {
+      signal: AbortSignal.timeout(7000),
+    });
+    if (serverRes.ok) {
+      const data = await serverRes.json();
+      if (data?.product) return data.product;
+    }
+    if (serverRes.status === 404) return null;
+  } catch {
+    // Fall back gracefully to direct Open Food Facts lookup if local/hosted backend is unreachable
+  }
+
+  const res = await fetch(`https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(barcode)}.json`, {
+    signal: AbortSignal.timeout(7000),
+  });
   if (!res.ok) {
     throw new Error(`Barcode lookup failed (${res.status})`);
   }
@@ -64,23 +106,31 @@ export async function lookupBarcode(barcode) {
   if (data.status !== 1 || !data.product) return null;
   const p = data.product;
   const n = p.nutriments || {};
+  const hasPer100 = n['energy-kcal_100g'] !== undefined;
+  const suffix = hasPer100 ? '_100g' : '_serving';
   return {
     id: `barcode_${barcode}`,
     name: p.product_name || `Product ${barcode}`,
     brand: p.brands || '',
-    calories: numOrNull(n['energy-kcal_100g'], true),
-    protein: numOrNull(n['proteins_100g']),
-    carbs: numOrNull(n['carbohydrates_100g']),
-    fat: numOrNull(n['fat_100g']),
-    fiber: numOrNull(n['fiber_100g']),
-    servingSize: 100,
-    unit: '100g',
+    calories: numOrNull(n[`energy-kcal${suffix}`], true),
+    protein: numOrNull(n[`proteins${suffix}`]),
+    carbs: numOrNull(n[`carbohydrates${suffix}`]),
+    fat: numOrNull(n[`fat${suffix}`]),
+    fiber: numOrNull(n[`fiber${suffix}`]),
+    sugar: numOrNull(n[`sugars${suffix}`]),
+    sodium: n[`sodium${suffix}`] != null ? numOrNull(Number(n[`sodium${suffix}`]) * 1000, true) : null,
+    servingSize: hasPer100 ? 100 : 1,
+    unit: hasPer100 ? '100g' : (p.serving_size || '1 serving'),
+    hasGramWeight: hasPer100,
     image: p.image_thumb_url || '',
     source: 'barcode',
-    sourceLabel: 'Open Food Facts Barcode',
+    sourceLabel: 'Open Food Facts Barcode (ODbL)',
+    sourceId: `off:${barcode}`,
+    sourceUrl: `https://world.openfoodfacts.org/product/${encodeURIComponent(barcode)}`,
     isEstimate: false,
     category: p.categories?.split(',')[0] || 'Packaged Food',
     region: 'Global',
+    countries: ['GLOBAL'],
   };
 }
 

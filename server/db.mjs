@@ -100,6 +100,67 @@ const MIGRATIONS = [
       );
     `,
   },
+  {
+    id: '004_global_food_catalog',
+    sql: `
+      CREATE TABLE IF NOT EXISTS catalog_foods (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        brand TEXT NOT NULL DEFAULT '',
+        preparation TEXT NOT NULL DEFAULT '',
+        category TEXT NOT NULL DEFAULT 'Global Food',
+        region TEXT NOT NULL DEFAULT 'Global',
+        countries_json TEXT NOT NULL DEFAULT '["GLOBAL"]',
+        source TEXT NOT NULL,
+        source_label TEXT NOT NULL,
+        source_id TEXT,
+        source_url TEXT,
+        gtin_upc TEXT,
+        search_text TEXT NOT NULL,
+        record_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_catalog_foods_source ON catalog_foods(source);
+      CREATE INDEX IF NOT EXISTS idx_catalog_foods_gtin ON catalog_foods(gtin_upc);
+
+      CREATE TABLE IF NOT EXISTS catalog_provider_cache (
+        cache_key TEXT PRIMARY KEY,
+        payload_json TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS food_suggestions (
+        id TEXT PRIMARY KEY,
+        uid TEXT,
+        name TEXT NOT NULL,
+        native_name TEXT,
+        brand TEXT,
+        country_code TEXT NOT NULL DEFAULT 'GLOBAL',
+        region TEXT NOT NULL DEFAULT 'Global',
+        serving_qty REAL NOT NULL DEFAULT 100,
+        serving_unit TEXT NOT NULL DEFAULT '100g',
+        has_gram_weight INTEGER NOT NULL DEFAULT 1,
+        calories INTEGER NOT NULL,
+        protein REAL,
+        carbs REAL,
+        fat REAL,
+        fiber REAL,
+        sugar REAL,
+        sodium REAL,
+        source_note TEXT,
+        source_url TEXT,
+        is_estimate INTEGER NOT NULL DEFAULT 1,
+        status TEXT NOT NULL DEFAULT 'pending',
+        reviewer_note TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_food_suggestions_status ON food_suggestions(status, created_at DESC);
+    `,
+  },
 ];
 
 function applyMigrations(db) {
